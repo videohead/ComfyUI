@@ -10,6 +10,9 @@ fi
 
 # Streamable-HTTP MCP is a separate compose service (comfyui-mcp) that runs this
 # same image with `python3 /opt/comfy-http-mcp/server.py`.
+# COMFYUI_EXTRA_ARGS is intentionally unquoted so it word-splits into flags.
+# shellcheck disable=SC2086
 exec comfy --workspace "${COMFY_WORKSPACE}" launch -- \
     --listen 0.0.0.0 \
-    --port 8188
+    --port 8188 \
+    ${COMFYUI_EXTRA_ARGS:-}

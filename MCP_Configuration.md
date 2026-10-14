@@ -235,6 +235,33 @@ Their roles are:
 A local MCP service may expose additional tools. World Graph Studio records the
 advertised tool names and only offers operations supported by that server.
 
+This deployment's `comfyui-mcp` service also exposes:
+
+- `submit_workflow`, `get_history`, `wait_for_result`: queue an API-format
+  workflow and read its result;
+- `list_nodes` / `get_node_info`: discover installed node classes (built-in and
+  custom) and their inputs/outputs via ComfyUI's `/object_info`; and
+- `render_template_text`: preview a
+  [ComfyUI-TemplateVars](https://github.com/boobkake22/ComfyUI-TemplateVars)
+  `{variable}` prompt using the node pack's own substitution rules.
+
+### TemplateVars templates
+
+The TemplateVars node pack is installed in
+`custom_nodes/ComfyUI-TemplateVars` and mounted read-only into `comfyui-mcp`
+at `/opt/comfy-template-vars`. For templates that use `TemplateVariable` nodes,
+`get_template` lists each variable under `requirements.template_variables`, and
+`submit_workflow(workflow, template_variables={"lighting": "..."})` overrides the
+matching variable values before queueing. Unknown names are rejected.
+
+`h3-sol-engine-templatevars_api` is a MiniMax H3 template whose prompt is
+built as `{prompt}. Lighting: {lighting}. Camera: {camera}. Audio: {audio}. {style}`
+via `MergeTemplateVariables` → `ApplyTemplateVariables`. In API format,
+Autogrow inputs are keyed as `variables.variables0`, `variables.variables1`, ….
+When run from World Graph Studio with its ComfyUI Template Variables plugin, the
+Story Graph prompt fills `prompt`. The other variables become per-run controls
+(`template_var_<name>`) that can also be bound to Story Graph fields.
+
 ## Capability tiers
 
 Each ComfyUI Connection is classified independently:

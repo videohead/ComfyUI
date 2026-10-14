@@ -27,8 +27,17 @@ RUN pip install --upgrade pip \
 # Installs ComfyUI itself with CUDA-matched torch into $COMFY_WORKSPACE.
 # --cuda-version 13.0 is required for Blackwell (sm_120, RTX 50-series) support;
 # older auto-selected builds (cu126) lack kernels for those GPUs.
-RUN comfy --skip-prompt --workspace ${COMFY_WORKSPACE} install --nvidia --cuda-version 13.0 --fast-deps \
+# --version pins the stable ComfyUI release (ships the current comfy_api, incl.
+# the v0_0_2 / "v2" node API); bump COMFY_VERSION to upgrade, then rebuild.
+ARG COMFY_VERSION=0.39.1
+RUN comfy --skip-prompt --workspace ${COMFY_WORKSPACE} install --nvidia --cuda-version 13.0 --fast-deps --version ${COMFY_VERSION} \
     && comfy --skip-prompt set-default ${COMFY_WORKSPACE}
+
+# Python deps for the bind-mounted MiniMax-H3 Sol-Engine custom nodes (KJNodes,
+# VideoHelperSuite, Sol-Attn). Sage is node-scoped via PathchSageAttentionKJ;
+# never launch with --use-sage-attention (pure noise on H3).
+RUN pip install "sageattention==1.0.6" color-matcher matplotlib mss \
+        opencv-python-headless imageio-ffmpeg
 
 # Model and output directories are bind-mounted at runtime for persistence, see docker-compose.yml
 VOLUME ["${COMFY_WORKSPACE}/models", "${COMFY_WORKSPACE}/output", "${COMFY_WORKSPACE}/input", "${COMFY_WORKSPACE}/user", "${COMFY_WORKSPACE}/custom_nodes"]

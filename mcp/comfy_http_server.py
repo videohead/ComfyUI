@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import copy
+import importlib.util
 import json
 import os
 import re
@@ -12,6 +14,7 @@ from urllib.parse import quote, urlparse
 from urllib.request import Request, urlopen
 
 from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 
 
 COMFYUI_URL = os.environ.get("COMFYUI_URL", "http://127.0.0.1:8188").rstrip("/")
@@ -24,6 +27,25 @@ TEMPLATES_ROOT = Path(
     os.environ.get("COMFYUI_TEMPLATES_DIR", "/workspace/ComfyUI/user/default/workflows")
 )
 TEMPLATE_ID_PATTERN = re.compile(r"[A-Za-z0-9._-]+")
+# ComfyUI-TemplateVars custom node pack, mounted read-only so previews use the
+# exact substitution rules the node applies at execution time.
+TEMPLATE_VARS_DIR = Path(
+    os.environ.get("TEMPLATE_VARS_DIR")
+    or next(
+        (
+            candidate
+            for candidate in (
+                "/opt/comfy-template-vars",
+                "/workspace/ComfyUI/custom_nodes/ComfyUI-TemplateVars",
+            )
+            if os.path.isdir(candidate)
+        ),
+        "/opt/comfy-template-vars",
+    )
+)
+TEMPLATE_VARIABLE_CLASS = "TemplateVariable"
+PLACEHOLDER_STYLES = ("{name}", "{{name}}", "$(name)", "$name")
+MISSING_MODES = ("keep", "empty", "error")
 MODEL_FILE_SUFFIXES = (
     ".safetensors",
     ".ckpt",
@@ -58,7 +80,13 @@ mcp = MCPServer(
         "API-format ComfyUI workflows with submit_workflow, then use "
         "wait_for_result or get_history with the returned prompt_id. Use "
         "download_models to fetch missing checkpoint/model files into ComfyUI's "
-        "models directory."
+        "models directory. Use list_nodes and get_node_info to discover "
+        "installed node classes and their inputs. Templates built with "
+        "ComfyUI-TemplateVars expose {variable} placeholders: get_template "
+        "lists them under requirements.template_variables, "
+        "render_template_text previews a rendered prompt, and "
+        "submit_workflow(template_variables={...}) fills TemplateVariable "
+        "nodes by name before queueing."
     ),
 )
 
@@ -98,12 +126,67 @@ def _history(prompt_id: str) -> dict[str, Any] | None:
     return entry if isinstance(entry, dict) else None
 
 
+def _template_variable_nodes(workflow: Any) -> list[dict[str, Any]]:
+    """Return the TemplateVariable nodes of an API- or UI-format workflow."""
+    found: list[dict[str, Any]] = []
+    workflow_format = _workflow_format(workflow)
+    if workflow_format == "api":
+        for node_id, node in workflow.items():
+            if isinstance(node, dict) and node.get("class_type") == TEMPLATE_VARIABLE_CLASS:
+                inputs = node.get("inputs") or {}
+                found.append({
+                    "node_id": str(node_id),
+                    "name": str(inputs.get("name", "")).strip(),
+                    "value": inputs.get("value", ""),
+                })
+    elif workflow_format == "ui":
+        for node in workflow.get("nodes", []):
+            if isinstance(node, dict) and node.get("type") == TEMPLATE_VARIABLE_CLASS:
+                widgets = node.get("widgets_values") or []
+                found.append({
+                    "node_id": str(node.get("id")),
+                    "name": str(widgets[0]).strip() if len(widgets) > 0 else "",
+                    "value": widgets[1] if len(widgets) > 1 else "",
+                })
+    return found
+
+
+def _apply_template_variables(
+    workflow: dict[str, Any], variables: dict[str, Any]
+) -> dict[str, Any]:
+    if _workflow_format(workflow) != "api":
+        raise ToolError("template_variables can only be applied to API-format workflows")
+
+    workflow = copy.deepcopy(workflow)
+    nodes = _template_variable_nodes(workflow)
+    available = sorted({node["name"] for node in nodes})
+    unknown = sorted(set(variables) - set(available))
+    if unknown:
+        raise ToolError(
+            f"Unknown template variable(s) {unknown}; this workflow's "
+            f"TemplateVariable nodes define {available}"
+        )
+
+    for node in nodes:
+        if node["name"] in variables:
+            value = variables[node["name"]]
+            workflow[node["node_id"]]["inputs"]["value"] = "" if value is None else str(value)
+    return workflow
+
+
 @mcp.tool()
 async def submit_workflow(
     workflow: dict[str, Any],
     client_id: str | None = None,
+    template_variables: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    """Submit an API-format workflow graph to ComfyUI's POST /prompt endpoint."""
+    """Submit an API-format workflow graph to ComfyUI's POST /prompt endpoint.
+
+    template_variables optionally overrides the value of each TemplateVariable
+    node (ComfyUI-TemplateVars) whose name matches a key, e.g.
+    {"subject": "a red fox"}. Unknown names are rejected."""
+    if template_variables:
+        workflow = _apply_template_variables(workflow, template_variables)
     payload: dict[str, Any] = {"prompt": workflow}
     if client_id:
         payload["client_id"] = client_id
@@ -243,6 +326,7 @@ def _get_template(template_id: str) -> dict[str, Any]:
             "node_classes": _node_class_types(workflow, workflow_format),
             "models": models,
             "missing_models": [m["filename"] for m in models if not m["installed"]],
+            "template_variables": _template_variable_nodes(workflow),
         },
     }
 
@@ -255,8 +339,151 @@ async def list_templates() -> dict[str, Any]:
 
 @mcp.tool()
 async def get_template(template_id: str) -> dict[str, Any]:
-    """Return one template's workflow graph plus its node and model requirements."""
+    """Return one template's workflow graph plus its node and model requirements.
+
+    requirements.template_variables lists the TemplateVariable nodes (name and
+    current value) that submit_workflow(template_variables=...) can override."""
     return await asyncio.to_thread(_get_template, template_id)
+
+
+def _summarize_node(node_class: str, info: dict[str, Any]) -> dict[str, Any]:
+    inputs = info.get("input") or {}
+    return {
+        "node_class": node_class,
+        "display_name": info.get("display_name"),
+        "category": info.get("category"),
+        "description": info.get("description"),
+        "inputs": {
+            "required": inputs.get("required") or {},
+            "optional": inputs.get("optional") or {},
+        },
+        "outputs": [
+            {"type": output_type, "name": name}
+            for output_type, name in zip(
+                info.get("output") or [],
+                info.get("output_name") or info.get("output") or [],
+            )
+        ],
+        "output_node": bool(info.get("output_node")),
+    }
+
+
+@mcp.tool()
+async def list_nodes(category: str | None = None) -> dict[str, Any]:
+    """List node classes installed in ComfyUI (built-in and custom nodes).
+
+    category optionally filters by a case-insensitive category prefix, e.g.
+    "Template Vars"."""
+    object_info = await asyncio.to_thread(_request_json, "GET", "/object_info")
+    if not isinstance(object_info, dict):
+        raise RuntimeError("ComfyUI returned an invalid /object_info response")
+
+    prefix = category.lower() if category else None
+    nodes = [
+        {
+            "node_class": node_class,
+            "display_name": info.get("display_name"),
+            "category": info.get("category"),
+        }
+        for node_class, info in sorted(object_info.items())
+        if isinstance(info, dict)
+        and (prefix is None or str(info.get("category", "")).lower().startswith(prefix))
+    ]
+    return {"count": len(nodes), "nodes": nodes}
+
+
+@mcp.tool()
+async def get_node_info(node_class: str) -> dict[str, Any]:
+    """Return one node class's inputs (with types/defaults/options) and outputs."""
+    if not re.fullmatch(r"[A-Za-z0-9_.+ -]+", node_class):
+        raise ToolError(f"Invalid node class name: {node_class!r}")
+
+    result = await asyncio.to_thread(
+        _request_json, "GET", f"/object_info/{quote(node_class, safe='')}"
+    )
+    info = result.get(node_class) if isinstance(result, dict) else None
+    if not isinstance(info, dict):
+        raise ToolError(f"Node class {node_class!r} is not installed in ComfyUI")
+    return _summarize_node(node_class, info)
+
+
+_template_vars_core: Any = None
+
+
+def _load_template_vars_core() -> Any:
+    global _template_vars_core
+    if _template_vars_core is None:
+        core_path = TEMPLATE_VARS_DIR / "core.py"
+        if not core_path.is_file():
+            raise ToolError(
+                f"ComfyUI-TemplateVars core.py not found at {core_path}; "
+                "mount custom_nodes/ComfyUI-TemplateVars at TEMPLATE_VARS_DIR"
+            )
+        spec = importlib.util.spec_from_file_location("comfy_template_vars_core", core_path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _template_vars_core = module
+    return _template_vars_core
+
+
+def _render_template_text(
+    template: str,
+    variables: dict[str, Any],
+    placeholder_style: str,
+    missing: str,
+) -> dict[str, Any]:
+    if placeholder_style not in PLACEHOLDER_STYLES:
+        raise ToolError(f"placeholder_style must be one of {list(PLACEHOLDER_STYLES)}")
+    if missing not in MISSING_MODES:
+        raise ToolError(f"missing must be one of {list(MISSING_MODES)}")
+
+    core = _load_template_vars_core()
+    try:
+        cleaned = core.merge_vars(
+            [core.make_variable(name, value) for name, value in (variables or {}).items()]
+        )
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
+    pattern = core.pattern_for_style(placeholder_style)
+    placeholders: list[str] = []
+    unresolved: list[str] = []
+    for match in pattern.finditer(template or ""):
+        name = match.group(1).strip()
+        if name not in placeholders:
+            placeholders.append(name)
+        has_default = len(match.groups()) > 1 and match.group(2) is not None
+        if name not in cleaned and not has_default and name not in unresolved:
+            unresolved.append(name)
+
+    try:
+        rendered = core.replace_template(template, cleaned, placeholder_style, missing)
+    except KeyError as exc:
+        raise ToolError(str(exc).strip("'\"")) from exc
+    return {
+        "text": rendered,
+        "placeholders": placeholders,
+        "unresolved": unresolved,
+        "variables": cleaned,
+    }
+
+
+@mcp.tool()
+async def render_template_text(
+    template: str,
+    variables: dict[str, str] | None = None,
+    placeholder_style: str = "{name}",
+    missing: str = "keep",
+) -> dict[str, Any]:
+    """Preview a ComfyUI-TemplateVars prompt without queueing a workflow.
+
+    Uses the node pack's own substitution rules: placeholder_style is one of
+    "{name}", "{{name}}", "$(name)", "$name"; bracketed styles support
+    defaults such as {name|fallback} or $(name:fallback). missing is "keep",
+    "empty", or "error". Returns the rendered text plus the placeholders found
+    and any left unresolved."""
+    return await asyncio.to_thread(
+        _render_template_text, template, variables or {}, placeholder_style, missing
+    )
 
 
 def _folder_for_filename(filename: str) -> str:
@@ -389,6 +616,7 @@ if __name__ == "__main__":
             transport="streamable-http",
             host=os.environ.get("MCP_HTTP_HOST", "0.0.0.0"),
             port=int(os.environ.get("MCP_HTTP_PORT", "9000")),
+            streamable_http_path=os.environ.get("MCP_HTTP_PATH", "/mcp"),
         )
     else:
         mcp.run(transport="stdio")
