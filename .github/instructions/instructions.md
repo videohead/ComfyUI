@@ -1,33 +1,190 @@
-# ComfyUI Agent Instructions
+# ComfyUI - Docker-Only Deployment Guide
 
-This directory is the local Docker deployment of ComfyUI — the node-based
-generative image and video server — plus its MCP adapter. The generation
-server runs as container `comfyui` (HTTP API on `127.0.0.1:8188`, internal
-`comfyui:8188`); the MCP adapter runs as `comfyui-mcp`
-(`127.0.0.1:9000`, internal `comfyui-mcp:9000`) and is registered as a
-metis-router upstream (`comfyui:` tool namespace).
+## ⚠️ Critical Rule: Docker-Only
 
-World Graph Studio and other clients treat ComfyUI as two services: the HTTP
-API executes workflows and returns media; the MCP service provides template
-discovery and model download operations. The port-8188 HTTP server does not
-speak MCP — never append `/mcp` to it.
+**ComfyUI MUST run exclusively in Docker.** Do not attempt to run this service on the host machine.
 
-## Tool execution rule
+## Why Docker-Only?
 
-All tool calls that invoke `python`, `node`, `vite`, or `php` MUST run inside
-Docker — never on the host. The host has no project runtimes installed.
+- **Isolation**: Dependencies and configuration are contained and won't conflict with the host
+- **Resource Management**: CPU, memory, and GPU resources are properly allocated and limited
+- **Port Management**: All ports are mapped consistently through Docker networking
+- **Easy Restart**: Clean stop/start cycles through Docker Compose
+- **Consistency**: Ensures the entire stack behaves identically across environments
+- **Security**: Containerization provides boundaries between services
 
-- Python runs in the `comfyui` container, e.g.
-  `docker compose -f /opt/ComfyUI/docker-compose.yml exec comfyui python ...`
-- For ad-hoc Node tooling, use
-  `docker run --rm -v /opt/ComfyUI:/srv -w /srv node:22-alpine ...`
+## Stack Architecture
 
-## Layout
+ComfyUI is part of the larger AI Agent Stack. All services coordinate through Docker networking:
 
-- `Dockerfile`, `docker-compose.yml`, `entrypoint.sh` — the deployment
-- `custom_nodes/` — installed custom node packs
-- `models/` — checkpoints and model weights
-- `input/`, `output/`, `temp_downloads/` — generation I/O
-- `mcp/` — the MCP adapter sources
-- `ltx-text-to-video.json` — bundled workflow example
-- `MCP_Configuration.md` — MCP connection model details
+```
+┌─────────────────────────────────────────────┐
+│          AI Agent Stack (All Docker)         │
+├─────────────────────────────────────────────┤
+│ • Chatbot (port 3000)                       │
+│ • LiteLLM Proxy (port 4200)                 │
+│ • Agent Framework Service                   │
+│ • Switchyard                                │
+│ • Ubuntu MCP Server (port 8001)             │
+│ • ComfyUI (port 8188)                       │
+│ • VideoBrain (port 8936)                    │
+│ • Morphazoid (port 8935)                    │
+│ • AudioBrain (port 8937)                    │
+│ • vLLM Model Servers (port 11434)           │
+│ • PostgreSQL Databases                      │
+│ • Traefik Reverse Proxy                     │
+└─────────────────────────────────────────────┘
+
+HOST OS (Ubuntu)
+├─ System Services (SSH, DNS, etc.)
+└─ Docker Engine
+   └─ Docker Network Bridge
+      └─ All Application Services (NEVER on host)
+```
+
+## Startup
+
+**Always use the main stack startup script (recommended):**
+```bash
+bash /opt/core-services/scripts/stack start
+```
+
+This ensures proper dependency ordering and health checks.
+
+**Alternative - start just this service's Docker Compose:**
+```bash
+cd /opt/ComfyUI
+docker-compose up -d
+docker-compose logs -f
+```
+
+## Shutdown
+
+**Use the main stack shutdown script:**
+```bash
+bash /opt/core-services/scripts/stack stop
+```
+
+**Or stop just this service:**
+```bash
+cd /opt/ComfyUI
+docker-compose down
+```
+
+## Verification
+
+Check that the service is running in Docker (not on host):
+```bash
+# Should show the container running
+docker ps --filter "name=ComfyUI"
+
+# Should show port mappings
+docker ps --filter "name=ComfyUI" --format "{{.Ports}}"
+
+# Check health
+docker ps --filter "name=ComfyUI" --format "{{.Status}}"
+```
+
+## Configuration
+
+### Environment Variables
+
+Configuration is managed through:
+- `.env` file in the project directory (gitignored)
+- `docker-compose.yml` or `compose.yaml` for Docker configuration
+- Mounted config volumes in the container
+
+**Do not edit these on the host.** To change configuration:
+
+1. Edit `.env` or docker-compose file
+2. Rebuild: `docker-compose build`
+3. Restart: `docker-compose up -d`
+
+### Secrets & Credentials
+
+**Security rule**: Never commit secrets to git.
+
+- Secrets are stored in `/opt/ComfyUI/.env` (gitignored)
+- Reference with `env_file` in `docker-compose.yml`
+- File permissions should be `600` (owner read/write only)
+
+## Troubleshooting
+
+### Service won't start
+
+1. Check Docker is running: `docker ps`
+2. Check compose file is valid: `docker-compose config`
+3. Review logs: `docker-compose logs -f`
+4. Check port conflicts: `ss -tuln | grep <PORT>`
+
+### Service crashed
+
+1. Check container logs: `docker logs <container-name>`
+2. Verify resource availability: `docker stats`
+3. Check environment variables: `docker inspect <container-name>`
+4. Restart: `docker-compose restart`
+
+### Port already in use
+
+If port conflicts occur:
+1. Identify conflicting process: `ss -tuln | grep <PORT>`
+2. If it's another Docker container: stop it via compose
+3. If it's a host process: **this is a misconfiguration** — the service should be in Docker
+4. Update port in `.env` if needed: `PORT=XXXXX`
+
+## Logs
+
+View real-time logs:
+```bash
+docker-compose logs -f
+```
+
+View specific container:
+```bash
+docker logs -f <container-name>
+```
+
+## Maintenance
+
+### Updating the Service
+
+```bash
+# Pull latest images
+docker-compose pull
+
+# Rebuild and restart
+docker-compose up -d --build
+
+# Check status
+docker-compose ps
+```
+
+### Cleaning Up
+
+```bash
+# Stop and remove containers
+docker-compose down
+
+# Remove images (if needed)
+docker rmi <image-name>
+
+# Clean up unused Docker resources
+docker system prune
+```
+
+## References
+
+For detailed deployment guidance for the entire stack, see:
+- [`/opt/core-services/litellm/AGENTS.md`](../../litellm/AGENTS.md) - Quick reference guide
+- [`/opt/core-services/litellm/.github/instructions/instructions.md`](../../litellm/.github/instructions/instructions.md) - Comprehensive deployment guide
+- [`/opt/README.md`](../../README.md) - Main project documentation
+
+## Support
+
+If this service needs to run on the host (outside Docker):
+1. **Document why** in this file with specific requirements
+2. **Get approval** from the project maintainer
+3. **Update all documentation** to reflect the exception
+4. **Monitor** for port conflicts and dependency issues
+
+Default expectation: **Docker-only, all services, always.**

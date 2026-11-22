@@ -29,7 +29,7 @@ RUN pip install --upgrade pip \
 # older auto-selected builds (cu126) lack kernels for those GPUs.
 # --version pins the stable ComfyUI release (ships the current comfy_api, incl.
 # the v0_0_2 / "v2" node API); bump COMFY_VERSION to upgrade, then rebuild.
-ARG COMFY_VERSION=0.39.1
+ARG COMFY_VERSION=0.46.2
 RUN comfy --skip-prompt --workspace ${COMFY_WORKSPACE} install --nvidia --cuda-version 13.0 --fast-deps --version ${COMFY_VERSION} \
     && comfy --skip-prompt set-default ${COMFY_WORKSPACE}
 

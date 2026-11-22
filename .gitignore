@@ -4,6 +4,7 @@
 .codex/
 .vscode/
 __pycache__/
+proxy-state/
 
 # Local ComfyUI runtime state
 custom_nodes/
