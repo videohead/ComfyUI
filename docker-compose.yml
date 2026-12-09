@@ -1,7 +1,7 @@
 services:
   comfyui:
     build: .
-    image: ${COMFYUI_IMAGE_NAME:-comfyui-comfyui:0.46.2}
+    image: ${COMFYUI_IMAGE_NAME:-comfyui-comfyui:0.47.1}
     container_name: ${COMFYUI_CONTAINER_NAME:-comfyui}
     restart: unless-stopped
     ports:
@@ -74,7 +74,7 @@ services:
   # http://host.lando.internal:9000/mcp (see MCP_Configuration.md).
   comfyui-mcp:
     build: .
-    image: ${COMFYUI_IMAGE_NAME:-comfyui-comfyui:0.46.2}
+    image: ${COMFYUI_IMAGE_NAME:-comfyui-comfyui:0.47.1}
     container_name: ${COMFYUI_MCP_CONTAINER_NAME:-comfyui-mcp}
     restart: unless-stopped
     depends_on:

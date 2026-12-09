@@ -24,7 +24,6 @@ ComfyUI is part of the larger AI Agent Stack. All services coordinate through Do
 │ • Chatbot (port 3000)                       │
 │ • LiteLLM Proxy (port 4200)                 │
 │ • Agent Framework Service                   │
-│ • Switchyard                                │
 │ • Ubuntu MCP Server (port 8001)             │
 │ • ComfyUI (port 8188)                       │
 │ • VideoBrain (port 8936)                    │

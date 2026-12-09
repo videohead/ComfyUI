@@ -29,8 +29,20 @@ RUN pip install --upgrade pip \
 # older auto-selected builds (cu126) lack kernels for those GPUs.
 # --version pins the stable ComfyUI release (ships the current comfy_api, incl.
 # the v0_0_2 / "v2" node API); bump COMFY_VERSION to upgrade, then rebuild.
-ARG COMFY_VERSION=0.46.2
-RUN comfy --skip-prompt --workspace ${COMFY_WORKSPACE} install --nvidia --cuda-version 13.0 --fast-deps --version ${COMFY_VERSION} \
+ARG COMFY_VERSION=0.47.1
+RUN mkdir -p ${COMFY_WORKSPACE} \
+    && curl -fsSL --retry 3 \
+        "https://github.com/Comfy-Org/ComfyUI/archive/refs/tags/v${COMFY_VERSION}.tar.gz" \
+        | tar -xz --strip-components=1 -C ${COMFY_WORKSPACE} \
+    && git -C ${COMFY_WORKSPACE} init \
+    && git -C ${COMFY_WORKSPACE} config user.email comfyui@localhost \
+    && git -C ${COMFY_WORKSPACE} config user.name ComfyUI \
+    && git -C ${COMFY_WORKSPACE} add --all \
+    && git -C ${COMFY_WORKSPACE} commit --quiet -m "ComfyUI v${COMFY_VERSION}" \
+    && git -C ${COMFY_WORKSPACE} tag "v${COMFY_VERSION}" \
+    && comfy --skip-prompt --workspace ${COMFY_WORKSPACE} install \
+    --url ${COMFY_WORKSPACE} \
+    --restore --nvidia --cuda-version 13.0 --fast-deps --version ${COMFY_VERSION} \
     && comfy --skip-prompt set-default ${COMFY_WORKSPACE}
 
 # Python deps for the bind-mounted MiniMax-H3 Sol-Engine custom nodes (KJNodes,
